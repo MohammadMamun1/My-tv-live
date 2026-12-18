@@ -134,32 +134,52 @@ class MainActivity : AppCompatActivity() {
         statusView.text = "Loading..."
         Thread {
             val result = mutableListOf<Channel>()
-            for (u in urls) result.addAll(fetch(u))
+            val info = StringBuilder()
+            for (u in urls) info.append(fetch(u, result)).append(" ")
             runOnUiThread {
                 all = result
                 applyFilter(findViewById<EditText>(R.id.search).text.toString())
-                statusView.text = "${result.size} channel"
+                statusView.text = "${result.size} channel. $info"
             }
         }.start()
     }
 
-    private fun fetch(url: String): List<Channel> {
+    /** Downloads one URL; adds channels to [out]; returns a short debug note. */
+    private fun fetch(url: String, out: MutableList<Channel>): String {
         return try {
-            val c = URL(url).openConnection() as HttpURLConnection
-            c.setRequestProperty("User-Agent", UA)
-            c.connectTimeout = 15000
-            c.readTimeout = 30000
-            c.instanceFollowRedirects = true
-            val text = c.inputStream.bufferedReader().use { it.readText() }
-            if (!text.trimStart().startsWith("#EXTM3U") || text.contains("#EXT-X-")) {
-                // Single stream (HLS media playlist) -- play the URL directly
-                listOf(Channel(url.substringAfterLast('/').ifBlank { url }, url, "Direct"))
-            } else {
-                parseM3u(text)
+            var cur = url
+            var text = ""
+            var code = 0
+            for (i in 0 until 6) {
+                val c = URL(cur).openConnection() as HttpURLConnection
+                c.setRequestProperty("User-Agent", UA)
+                c.connectTimeout = 15000
+                c.readTimeout = 30000
+                c.instanceFollowRedirects = false
+                code = c.responseCode
+                if (code in 300..399) {
+                    val loc = c.getHeaderField("Location") ?: break
+                    cur = URL(URL(cur), loc).toString()
+                    continue
+                }
+                text = c.inputStream.bufferedReader().use { it.readText() }
+                break
+            }
+            text = text.removePrefix("\uFEFF")
+            when {
+                text.contains("#EXTINF") -> {
+                    val list = parseM3u(text)
+                    out.addAll(list)
+                    "[OK ${list.size}]"
+                }
+                text.contains("#EXT-X-") -> {
+                    out.add(Channel(url.substringAfterLast('/').ifBlank { url }, url, "Direct"))
+                    "[single stream]"
+                }
+                else -> "[HTTP $code, playlist e channel nai: " + text.take(60).replace("\n", " ") + "]"
             }
         } catch (e: Exception) {
-            // Maybe it is a direct stream (ts / mpd etc.)
-            listOf(Channel(url.substringAfterLast('/').ifBlank { url }, url, "Direct"))
+            "[Error: " + (e.message ?: e.javaClass.simpleName) + "]"
         }
     }
 

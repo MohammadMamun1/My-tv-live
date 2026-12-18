@@ -1,0 +1,262 @@
+<!doctype html>
+<html lang="bn">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>My TV Live</title>
+<link rel="manifest" href="manifest.json">
+<link rel="icon" href="icon-192.png">
+<meta name="theme-color" content="#0f1419">
+<style>
+*{box-sizing:border-box}
+html,body{margin:0;height:100%;background:#0f1419;color:#e8eaed;font-family:system-ui,-apple-system,Segoe UI,Roboto,sans-serif}
+#app{display:flex;flex-direction:column;height:100%}
+#stage{position:relative;background:#000;flex:0 0 auto;width:100%;aspect-ratio:16/9;max-height:42vh}
+#v{width:100%;height:100%;background:#000;object-fit:contain}
+#now{position:absolute;left:8px;top:6px;font-size:13px;background:#0009;padding:2px 8px;border-radius:6px;pointer-events:none}
+#msg{position:absolute;left:0;right:0;bottom:44px;text-align:center;font-size:13px;color:#ffb4a9;padding:0 10px;pointer-events:none}
+#side{flex:1;min-height:0;display:flex;flex-direction:column}
+.bar{display:flex;gap:6px;padding:8px}
+input{flex:1;min-width:0;background:#1b222b;color:#fff;border:1px solid #2c3642;border-radius:8px;padding:10px;font-size:15px}
+button{background:#1b222b;color:#e8eaed;border:1px solid #2c3642;border-radius:8px;padding:10px 12px;font-size:14px;cursor:pointer}
+button:focus,input:focus{outline:3px solid #34a853}
+button.on{background:#1e7e34;border-color:#1e7e34}
+#groups{display:flex;gap:6px;overflow-x:auto;padding:0 8px 6px;white-space:nowrap}
+#groups button{padding:6px 10px;font-size:13px;flex:0 0 auto}
+#status{font-size:12px;color:#9aa0a6;padding:0 10px 6px;word-break:break-word}
+#list{flex:1;overflow-y:auto;padding:0 8px 16px}
+.row{display:flex;align-items:center;gap:10px;width:100%;text-align:left;margin-bottom:4px;padding:8px}
+.row.cur{border-color:#34a853;background:#16301e}
+.row img{width:36px;height:36px;object-fit:contain;border-radius:6px;background:#0003;flex:0 0 auto}
+.row .t{flex:1;min-width:0}
+.row .n{font-size:15px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.row .g{font-size:11px;color:#9aa0a6}
+.star{flex:0 0 auto;padding:6px 8px;font-size:18px;background:none;border:none}
+#more{width:100%;margin-top:6px}
+#ovl{position:fixed;inset:0;background:#000c;display:none;align-items:center;justify-content:center;z-index:9;padding:12px}
+#ovl.show{display:flex}
+#box{background:#161c24;border:1px solid #2c3642;border-radius:12px;padding:14px;width:100%;max-width:560px;max-height:90vh;overflow:auto}
+.pl{display:flex;gap:6px;align-items:center;margin:6px 0;font-size:12px;word-break:break-all}
+@media (min-width:800px) and (orientation:landscape),(orientation:landscape) and (min-width:600px){
+ #app{flex-direction:row}
+ #stage{flex:1 1 60%;max-height:none;aspect-ratio:auto;height:100%}
+ #side{flex:0 0 40%;max-width:460px}
+}
+</style>
+</head>
+<body>
+<div id="app">
+  <section id="stage">
+    <video id="v" controls autoplay playsinline></video>
+    <div id="now"></div>
+    <div id="msg"></div>
+  </section>
+  <section id="side">
+    <div class="bar">
+      <input id="q" placeholder="Search channel" autocomplete="off">
+      <button id="btnPl">+ URL</button>
+      <button id="btnReload" title="Reload">&#8635;</button>
+    </div>
+    <div id="groups"></div>
+    <div id="status">Loading...</div>
+    <div id="list"></div>
+  </section>
+</div>
+
+<div id="ovl"><div id="box">
+  <b>Playlist URL (.m3u / .m3u8)</b>
+  <div class="bar" style="padding:8px 0">
+    <input id="newUrl" placeholder="https://.../playlist.m3u">
+    <button id="btnAddUrl">Add</button>
+  </div>
+  <div id="pls"></div>
+  <div style="margin-top:10px;text-align:right"><button id="btnClose">Close</button></div>
+</div></div>
+
+<script src="https://cdn.jsdelivr.net/npm/hls.js@1/dist/hls.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/mpegts.js@1/dist/mpegts.js"></script>
+<script>
+const DEFAULT = "https://raw.githubusercontent.com/shidul100/Iptv/refs/heads/main/playlist.m3u";
+const $ = id => document.getElementById(id);
+const v = $('v');
+function lsGet(k, d){ try{ const x = localStorage.getItem(k); return x ? JSON.parse(x) : d; }catch(e){ return d; } }
+function lsSet(k, val){ try{ localStorage.setItem(k, JSON.stringify(val)); }catch(e){} }
+
+let playlists = lsGet('pl', [DEFAULT]);
+let favs = new Set(lsGet('fav', []));
+let channels = [], group = 'All', limit = 150, cur = null, hls = null, mp = null, retries = 0;
+
+/* ---------- playlist loading ---------- */
+async function getText(u){
+  try{
+    const r = await fetch(u);
+    if(!r.ok) throw new Error('HTTP ' + r.status);
+    return await r.text();
+  }catch(e){
+    const r = await fetch('https://api.allorigins.win/raw?url=' + encodeURIComponent(u));
+    if(!r.ok) throw new Error('HTTP ' + r.status);
+    return await r.text();
+  }
+}
+function parseM3u(text){
+  const out = []; let name = '', grp = '', logo = '';
+  for(const raw of text.split(/\r?\n/)){
+    const line = raw.trim();
+    if(line.startsWith('#EXTINF')){
+      const i = line.lastIndexOf(',');
+      name = i >= 0 ? line.slice(i + 1).trim() : '';
+      grp = (line.match(/group-title="([^"]*)"/) || [,''])[1];
+      logo = (line.match(/tvg-logo="([^"]*)"/) || [,''])[1];
+      if(!name) name = (line.match(/tvg-name="([^"]*)"/) || [,''])[1];
+    }else if(line.startsWith('#EXTGRP:')){
+      grp = line.slice(8).trim();
+    }else if(line && !line.startsWith('#')){
+      out.push({name: name || line, url: line, group: grp || 'Other', logo});
+      name = ''; grp = ''; logo = '';
+    }
+  }
+  return out;
+}
+async function loadAll(){
+  $('status').textContent = 'Loading...';
+  const all = [], notes = [];
+  for(const u of playlists){
+    try{
+      let t = (await getText(u)).replace(/^\uFEFF/, '');
+      if(t.includes('#EXTINF')){
+        const l = parseM3u(t); all.push(...l); notes.push('[OK ' + l.length + ']');
+      }else if(t.includes('#EXT-X-')){
+        all.push({name: u.split('/').pop() || u, url: u, group: 'Direct', logo: ''}); notes.push('[single stream]');
+      }else{
+        notes.push('[no channels found in ' + u.slice(0, 40) + '...]');
+      }
+    }catch(e){ notes.push('[Error: ' + e.message + ']'); }
+  }
+  channels = all;
+  $('status').textContent = channels.length + ' channels ' + notes.join(' ');
+  limit = 150; render();
+  const last = lsGet('last', null);
+  if(last && !cur){ const c = channels.find(x => x.url === last); if(c){ cur = c; } render(); }
+}
+
+/* ---------- list rendering ---------- */
+function filtered(){
+  const q = $('q').value.trim().toLowerCase();
+  return channels.filter(c =>
+    (group === 'All' || (group === '★ Favorites' ? favs.has(c.url) : c.group === group)) &&
+    (!q || c.name.toLowerCase().includes(q) || c.group.toLowerCase().includes(q)));
+}
+function renderGroups(){
+  const g = ['All', '★ Favorites', ...new Set(channels.map(c => c.group))];
+  const box = $('groups'); box.innerHTML = '';
+  g.slice(0, 80).forEach(name => {
+    const b = document.createElement('button');
+    b.textContent = name; if(name === group) b.className = 'on';
+    b.onclick = () => { group = name; limit = 150; render(); };
+    box.appendChild(b);
+  });
+}
+function render(){
+  renderGroups();
+  const list = $('list'); list.innerHTML = '';
+  const f = filtered();
+  f.slice(0, limit).forEach(c => {
+    const row = document.createElement('div'); row.style.display = 'flex'; row.style.gap = '4px';
+    const b = document.createElement('button');
+    b.className = 'row' + (cur && cur.url === c.url ? ' cur' : '');
+    b.style.flex = '1'; b.style.minWidth = '0';
+    const img = document.createElement('img');
+    if(c.logo){ img.src = c.logo; img.loading = 'lazy'; img.onerror = () => img.style.visibility = 'hidden'; }
+    else img.style.visibility = 'hidden';
+    const t = document.createElement('div'); t.className = 't';
+    const n = document.createElement('div'); n.className = 'n'; n.textContent = c.name;
+    const g = document.createElement('div'); g.className = 'g'; g.textContent = c.group;
+    t.append(n, g); b.append(img, t);
+    b.onclick = () => play(c);
+    const s = document.createElement('button'); s.className = 'star';
+    s.textContent = favs.has(c.url) ? '★' : '☆';
+    s.onclick = () => { favs.has(c.url) ? favs.delete(c.url) : favs.add(c.url); lsSet('fav', [...favs]); render(); };
+    row.append(b, s); list.appendChild(row);
+  });
+  if(f.length > limit){
+    const m = document.createElement('button'); m.id = 'more';
+    m.textContent = 'Show more (' + (f.length - limit) + ')';
+    m.onclick = () => { limit += 200; render(); };
+    list.appendChild(m);
+  }
+}
+
+/* ---------- playback ---------- */
+function msg(t){ $('msg').textContent = t || ''; }
+function stop(){
+  if(hls){ hls.destroy(); hls = null; }
+  if(mp){ try{ mp.destroy(); }catch(e){} mp = null; }
+  v.removeAttribute('src'); try{ v.load(); }catch(e){}
+}
+function fail(why){
+  let t = 'Play hocche na (' + why + ').';
+  if(location.protocol === 'https:' && cur && cur.url.startsWith('http:'))
+    t += ' Stream ta http, browser block korte pare.';
+  msg(t);
+}
+function direct(u){ v.src = u; v.play().catch(() => {}); }
+function tryMpegts(u){
+  if(window.mpegts && mpegts.isSupported()){
+    mp = mpegts.createPlayer({type: /\.flv/i.test(u) ? 'flv' : 'mpegts', isLive: true, url: u});
+    mp.attachMediaElement(v); mp.load(); mp.play();
+    mp.on(mpegts.Events.ERROR, (t, d) => fail(d));
+  }else direct(u);
+}
+function tryHls(u){
+  if(window.Hls && Hls.isSupported()){
+    hls = new Hls({enableWorker: true, maxBufferLength: 30});
+    hls.loadSource(u); hls.attachMedia(v);
+    hls.on(Hls.Events.MANIFEST_PARSED, () => v.play().catch(() => {}));
+    hls.on(Hls.Events.ERROR, (e, d) => {
+      if(!d.fatal) return;
+      if(d.details === Hls.ErrorDetails.MANIFEST_PARSING_ERROR){ stop(); return tryMpegts(u); }
+      if(d.type === Hls.ErrorTypes.NETWORK_ERROR && retries < 2){ retries++; hls.startLoad(); return; }
+      if(d.type === Hls.ErrorTypes.MEDIA_ERROR && retries < 2){ retries++; hls.recoverMediaError(); return; }
+      fail(d.details);
+    });
+  }else if(v.canPlayType('application/vnd.apple.mpegurl')){ direct(u); }
+  else direct(u);
+}
+function play(c){
+  stop(); msg(''); retries = 0; cur = c; lsSet('last', c.url);
+  $('now').textContent = c.name; render();
+  const u = c.url;
+  if(/\.(mp4|webm|mp3|aac|m4a)(\?|$)/i.test(u)) return direct(u);
+  if(/\.(ts|flv)(\?|$)/i.test(u) && !/m3u8/i.test(u)) return tryMpegts(u);
+  tryHls(u);
+}
+v.addEventListener('error', () => { if(v.getAttribute('src')) fail('video error'); });
+v.addEventListener('playing', () => msg(''));
+
+/* ---------- playlist manager ---------- */
+function renderPls(){
+  const box = $('pls'); box.innerHTML = '';
+  playlists.forEach((u, i) => {
+    const d = document.createElement('div'); d.className = 'pl';
+    const s = document.createElement('span'); s.style.flex = '1'; s.textContent = u;
+    const b = document.createElement('button'); b.textContent = 'Remove';
+    b.onclick = () => { playlists.splice(i, 1); lsSet('pl', playlists); renderPls(); loadAll(); };
+    d.append(s, b); box.appendChild(d);
+  });
+}
+$('btnPl').onclick = () => { renderPls(); $('ovl').classList.add('show'); $('newUrl').focus(); };
+$('btnClose').onclick = () => $('ovl').classList.remove('show');
+$('btnAddUrl').onclick = () => {
+  const u = $('newUrl').value.trim();
+  if(!/^https?:\/\//i.test(u)) return;
+  if(!playlists.includes(u)) playlists.push(u);
+  lsSet('pl', playlists); $('newUrl').value = ''; renderPls(); loadAll();
+};
+$('btnReload').onclick = loadAll;
+$('q').oninput = () => { limit = 150; render(); };
+
+if('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js').catch(() => {});
+loadAll();
+</script>
+</body>
+</html>

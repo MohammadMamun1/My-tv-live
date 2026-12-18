@@ -1,6 +1,11 @@
 name: Build APK
 on:
   push:
+    paths-ignore:
+      - 'index.html'
+      - 'manifest.json'
+      - 'sw.js'
+      - 'icon-*.png'
   workflow_dispatch:
 
 permissions:
